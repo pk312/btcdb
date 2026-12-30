@@ -1,5 +1,5 @@
-## Versions
-### Current version: V1.0.1
+## Versionen / Versions
+### Aktuelle Version / Current version: V1.0.1
 ---
 ## Bitcoin-only Dashboard
 Dieses Dashboard stellt eine optimierte Übersicht aller relevanten Informationen rund um deinen Bitcoin-Bestand zur Verfügung. Es soll Neueinsteigern aber auch langjährigen Bitcoin-Investoren helfen, einen ausgewogenen Überblick der getätigten Transaktionen zu erhalten und mit aktuellen Marktwerten abzugleichen.
