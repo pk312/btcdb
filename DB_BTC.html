@@ -2,6 +2,7 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8" />
+  <meta name="btc-bugfix" content="20261230-01" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>0.3.0</title>
 
@@ -2445,7 +2446,7 @@
             </td>
             <td style="width: 90px;">
               <div style="display: flex; gap: 5px; float: right;">
-                <div style="font-size: 10px; padding-top: 5px;">V1.0.0</div>
+                <div style="font-size: 10px; padding-top: 5px;">V1.0.1</div>
                 <div class="ShowHelp help-icon" data-topic="advancedSetup" style="padding-top: 5px;"><i id="help_6" class="question circle outline icon"></i></div><!--hlp0006-->
                 <div class="ui mini basic icon buttons" id="HeaderLine" style="float: right">
                   <button class="ui button open-btn" id="Settings"><i class="cog icon"></i></button><!--sct0026-->
@@ -3010,7 +3011,7 @@
 								  <div class="ui right labeled input custom-labeled" style="width: 200px">
 									  <input type="text" id="trxTrader" placeholder="3.3.10"
 										  list="myTraders" data-i18n-placeholder="placeholder.trader">
-									  <datalist id="myTraders"></datalist>
+									  
 									  <div class="ui label help-icon" data-topic="book.traderSelection"><i class="shopping cart icon"></i></div>
 								  </div>
 								  <div style="display: block; margin-top: -3px;" id="dvEditTrader">
@@ -3031,7 +3032,7 @@
 								<div class="ui right labeled input custom-labeled" style="width: 200px">
 									<input type="text" id="trxWallet" placeholder="3.3.11"
 									list="myWallets" data-i18n-placeholder="placeholder.wallet">
-									<datalist id="myWallets"></datalist>
+									
 									<div class="ui label help-icon" data-topic="book.walletSelection"><i class="wallet icon"></i></div>
 								</div>
 								<div style="display: block; margin-top: -3px;" id="dvEditWallet">
@@ -3084,7 +3085,7 @@
 								<div class="ui right labeled input custom-labeled" style="width: 200px">
 									<input type="text" id="trxRecWallet" placeholder="3.3.120"
 									list="myWallets" data-i18n-placeholder="placeholder.recWallet"><!--3.3.120-->
-									<datalist id="myWallets"></datalist>
+									
 									<div class="ui label help-icon" data-topic="book.targetWallet"><i class="wallet icon"></i></div>
 								</div>
 								<div style="display: block; margin-top: -3px;" id="dvEditWallet">
@@ -3446,7 +3447,7 @@
 								        <div class="ui right labeled input custom-labeled" style="width: 200px">
 									        <input type="text" id="searchTrxWallet" placeholder="trl0034"
 									          list="myWallets" data-i18n-placeholder="placeholder.wallet.sourceEdit">
-									        <datalist id="myWallets"></datalist>
+									        
                           <div class="ui label help-icon" data-topic="book.walletSelection"><i class="wallet icon"></i></div>
 								        </div>
 							        </div>
@@ -3620,7 +3621,7 @@
 								        <div class="ui right labeled input custom-labeled" style="width: 200px">
 									        <input type="text" id="trxSourceWalletEdit" placeholder="3.3.126"
 									          list="myWallets" data-i18n-placeholder="placeholder.wallet.sourceEdit"><!--3.3.126-->
-									          <datalist id="myWallets"></datalist>
+									          
                           <div class="ui label help-icon" data-topic="edit.walletSelection"><i class="wallet icon"></i></div>
 								        </div>
 							        </div>
@@ -3647,7 +3648,7 @@
 								      <div class="ui right labeled input custom-labeled" style="width: 200px">
 									      <input type="text" id="trxTraderEdit" placeholder="3.3.127"
 										      list="myTraders" data-i18n-placeholder="placeholder.trader.edit"><!--3.3.127-->
-									      <datalist id="myTraders"></datalist>
+									      
 									      <div class="ui label help-icon" data-topic="edit.traderSelection"><i class="shopping cart icon"></i></div>
 								      </div>
 							      </div>
@@ -3685,7 +3686,7 @@
 								      <div class="ui right labeled input custom-labeled" style="width: 200px">
 									      <input type="text" id="trxRecWalletEdit" placeholder="3.3.120"
 									        list="myWallets" data-i18n-placeholder="placeholder.recWallet"><!--3.3.120-->
-									      <datalist id="myWallets"></datalist>
+									      
 									      <div class="ui label help-icon" data-topic="edit.receiveWalletSelection"><i class="wallet icon"></i></div>
 								      </div>
 							      </div>
@@ -15226,10 +15227,14 @@
     });
   </script>
 
+  <!-- btc-bugfix-20261230-03: Gemeinsame, eindeutige Vorschlagsquellen. -->
+  <datalist id="myTraders"></datalist>
+  <datalist id="myWallets"></datalist>
+
   <!-- sct0012 -------------------------------------------------------------------------------------------------------------------------->
   <script>
     const STORAGE_TRD_KEY = "traders";
-    const TRX_KEY = "transactions";
+    const TRX_KEY = "alltransactions"; // btc-bugfix-20261230-02: tatsaechlicher Buchungsspeicher
     let tr_items = [];
     let tr_editId = null;
     let hasTraders = false;
@@ -15323,7 +15328,7 @@
       if (e.key === "Enter") {
         e.preventDefault();
         const text = e.target.value.trim();
-        saveNewTrader(text);
+        if (!tr_items.some(item => item.text.toLowerCase() === text.toLowerCase())) saveNewTrader(text);
       }
     });
 
@@ -15392,7 +15397,7 @@
         return;
       }
       const transactions = loadTrxList();
-      const isReferenced = transactions.some(b => b.values[2] === selectedText);
+      const isReferenced = transactions.some(b => b.merchantId === selectedText);
       if (isReferenced) {
         alert(getTranslation("js.trader.entryUsed"));//0.5.18
         return;
@@ -15442,6 +15447,15 @@
       sortItems();
       renderDrdwnWallets();
       renderWalletList();
+    }
+
+    // btc-bugfix-20261230-01: Vor Metadaten-Aenderungen aktuelle Buchungsdaten lesen.
+    function refreshWalletEditorData() {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      const current = saved ? JSON.parse(saved) : [];
+      if (!Array.isArray(current)) throw new Error("Invalid wallet storage");
+      items = current;
+      return items;
     }
 
     function saveItems() {
@@ -15545,6 +15559,7 @@
     }
 
     function saveNewWallet(text) {
+      refreshWalletEditorData();
 		  if (!text) {
 			  alert("Bitte einen Text eingeben.");
 			  return;
@@ -15591,7 +15606,8 @@
       if (e.key === "Enter") {
         e.preventDefault();
         const text = e.target.value.trim();
-        saveNewWallet(text);
+        refreshWalletEditorData();
+        if (!findWalletAndAccount(text, items)) saveNewWallet(text);
       }
     });
 
@@ -15660,6 +15676,7 @@
 	  });
 
     document.getElementById("saveChgWallet").addEventListener("click", () => {
+      refreshWalletEditorData();
 		  if (!editId) return;
 
 		  const [walletId, accountId] = editId.split(":");
@@ -15715,6 +15732,7 @@
 	  });
 
     document.getElementById("deleteWallet").addEventListener("click", () => {
+      refreshWalletEditorData();
 		  const selectedValue = document.getElementById("drdwnWallets").value;
 			if (!selectedValue) {
 				alert(getTranslation("js.trader.selectEntry"));//0.5.17
@@ -15726,7 +15744,9 @@
 		  if (!wallet) return;
 
 		  const transactions = loadTrxList();
-		  const isReferenced = transactions.some(trx => trx.walletId === walletId && trx.accountId === accountId);
+		  const isReferenced = transactions.some(trx =>
+        (trx.walletId === walletId && (!trx.accountId || trx.accountId === accountId)) ||
+        (trx.targetWalletId === walletId && (!trx.targetAccountId || trx.targetAccountId === accountId)));
 		  if (isReferenced) {
 			  alert(getTranslation("js.wallets.accountUsed"));//0.5.22
 			  return;
@@ -15760,6 +15780,7 @@
 	  });
 
     document.getElementById("addAccount").addEventListener("click", () => {
+      refreshWalletEditorData();
       if (!editId) return;
 
       const [walletId] = editId.split(":");
@@ -16192,11 +16213,10 @@
       else { $(tdComment).addClass("top-green"); }
     }
 
-    const wallet = JSON.parse(localStorage.getItem("allwallets") || "[]");
     const messageBtc_Book = document.getElementById("msgBtcAvailable_book");
     function checkInputBtcAmount(btc) {
-      const result = findWalletAndAccount(document.getElementById("trxWallet").value.trim(), wallet);
-      let accBalanceBtc;
+      const result = findWalletAndAccount(document.getElementById("trxWallet").value.trim(), JSON.parse(localStorage.getItem("allwallets") || "[]"));
+      let accBalanceBtc = 0;
       btcOk = false;
       $(tdBTC).removeClass("top-green"); $(tdBTC).removeClass("top-red");
       $(messageBtc_Book).addClass("hidden-cell");
@@ -21482,5 +21502,131 @@
       }
     });
   </script>
+
+  <style>
+    /* btc-bugfix-20261230-04: Unabhaengig vom nativen datalist-Popup. */
+    .btc-suggestion-toggle { flex:0 0 28px; width:28px; min-height:30px; padding:0; border:1px solid var(--border-light,#ababab); background:var(--card-light,#fff); color:inherit; cursor:pointer; }
+    body.dark .btc-suggestion-toggle { background:var(--card-dark,#1e1e1e); border-color:var(--border-dark,#585858); }
+    #btcSuggestionMenu { position:fixed; z-index:100000; max-height:min(240px,45vh); overflow:auto; box-sizing:border-box; border:1px solid var(--border-light,#ababab); border-radius:4px; background:var(--card-light,#fff); color:var(--fg-light,#222); box-shadow:0 4px 14px #0004; }
+    body.dark #btcSuggestionMenu { border-color:var(--border-dark,#585858); background:var(--card-dark,#1e1e1e); color:var(--fg-dark,#eee); }
+    #btcSuggestionMenu[hidden] { display:none !important; }
+    #btcSuggestionMenu button { display:block; width:100%; min-height:34px; padding:7px 10px; border:0; background:transparent; color:inherit; text-align:left; font:inherit; overflow-wrap:anywhere; cursor:pointer; }
+    #btcSuggestionMenu button:hover,#btcSuggestionMenu button:focus { background:#4c7ced26; outline:2px solid #4c7ced; outline-offset:-2px; }
+    .btc-suggestion-toggle:focus-visible { outline:2px solid #4c7ced; outline-offset:1px; }
+  </style>
+
+  <script>
+    // btc-bugfix-20261230-05: Lokale Auswahl fuer Haendler/Wallets, ohne weitere Bibliothek.
+    (function () {
+      const menu = document.createElement("div");
+      menu.id = "btcSuggestionMenu";
+      menu.hidden = true;
+      menu.setAttribute("role", "listbox");
+      document.body.appendChild(menu);
+      let active = null, showAll = true;
+      const controls = new Map();
+      const close = () => {
+        menu.hidden = true;
+        if (active) { active.setAttribute("aria-expanded", "false"); controls.get(active)?.setAttribute("aria-expanded", "false"); }
+        active = null;
+      };
+      function position() {
+        if (!active || menu.hidden) return;
+        const rect = active.getBoundingClientRect();
+        const width = Math.min(Math.max(rect.width + 28, 180), Math.max(0, window.innerWidth - 16));
+        menu.style.width = width + "px";
+        menu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)) + "px";
+        const below = window.innerHeight - rect.bottom - 8;
+        const above = rect.top - 8;
+        const onTop = below < 120 && above > below;
+        menu.style.maxHeight = Math.max(0, Math.min(240, onTop ? above : below)) + "px";
+        menu.style.top = (onTop ? Math.max(8, rect.top - Math.min(menu.scrollHeight, 240, above)) : rect.bottom + 2) + "px";
+      }
+      function render() {
+        if (!active) return;
+        const list = document.getElementById(active.dataset.btcSuggestionSource);
+        const needle = showAll ? "" : active.value.trim().toLowerCase();
+        const values = [...new Set(Array.from(list?.querySelectorAll("option") || []).map(option => option.value).filter(Boolean))];
+        menu.replaceChildren();
+        for (const value of values.filter(value => value.toLowerCase().includes(needle))) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = value;
+          button.setAttribute("role", "option");
+          button.tabIndex = -1;
+          button.setAttribute("aria-selected", String(active.value === value));
+          button.addEventListener("click", () => {
+            const input = active;
+            if (!input) return;
+            input.value = value;
+            input.dispatchEvent(new Event("input", { bubbles:true }));
+            input.dispatchEvent(new Event("change", { bubbles:true }));
+            close();
+            input.focus();
+            close();
+          });
+          menu.appendChild(button);
+        }
+        menu.hidden = !menu.children.length;
+        active.setAttribute("aria-expanded", String(!menu.hidden));
+        controls.get(active)?.setAttribute("aria-expanded", String(!menu.hidden));
+        position();
+      }
+      function open(input, all = true) {
+        if (input.disabled || input.readOnly) return;
+        if (active && active !== input) close();
+        active = input;
+        showAll = all;
+        controls.get(input).setAttribute("aria-label", input.getAttribute("placeholder") || input.id);
+        menu.setAttribute("aria-label", input.getAttribute("placeholder") || input.id);
+        render();
+      }
+      for (const input of document.querySelectorAll('input[list="myTraders"],input[list="myWallets"]')) {
+        const source = input.getAttribute("list");
+        input.dataset.btcSuggestionSource = source;
+        input.removeAttribute("list");
+        input.setAttribute("aria-haspopup", "listbox");
+        input.setAttribute("aria-controls", menu.id);
+        input.setAttribute("aria-expanded", "false");
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "btc-suggestion-toggle";
+        toggle.textContent = "▾";
+        toggle.setAttribute("aria-haspopup", "listbox");
+        toggle.setAttribute("aria-controls", menu.id);
+        toggle.setAttribute("aria-expanded", "false");
+        toggle.setAttribute("aria-label", input.getAttribute("placeholder") || input.id);
+        input.insertAdjacentElement("afterend", toggle);
+        controls.set(input, toggle);
+        toggle.addEventListener("click", () => active === input && !menu.hidden ? close() : open(input));
+        input.addEventListener("click", () => open(input));
+        input.addEventListener("input", () => open(input, false));
+        input.addEventListener("keydown", event => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault(); open(input);
+            const options = menu.querySelectorAll("button");
+            (event.key === "ArrowUp" ? options[options.length - 1] : options[0])?.focus();
+          } else if (event.key === "Escape") { event.preventDefault(); close(); }
+        });
+        toggle.addEventListener("keydown", event => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); open(input); menu.querySelector("button")?.focus(); }
+          if (event.key === "Escape") { event.preventDefault(); close(); input.focus(); }
+        });
+      }
+      menu.addEventListener("keydown", event => {
+        if (event.key === "Escape") { event.preventDefault(); const input = active; close(); input?.focus(); return; }
+        if (event.key === "Tab") { close(); return; }
+        const options = Array.from(menu.querySelectorAll("button")), index = options.indexOf(document.activeElement);
+        const target = { ArrowDown:Math.min(options.length - 1,index + 1), ArrowUp:Math.max(0,index - 1), Home:0, End:options.length - 1 }[event.key];
+        if (target !== undefined) { event.preventDefault(); options[target]?.focus(); }
+      });
+      document.addEventListener("pointerdown", event => { if (active && !menu.contains(event.target) && event.target !== active && event.target !== controls.get(active)) close(); });
+      document.addEventListener("focusin", event => { if (active && event.target !== active && event.target !== controls.get(active) && !menu.contains(event.target)) close(); });
+      window.addEventListener("resize", close);
+      window.addEventListener("scroll", event => { if (!menu.contains(event.target)) close(); }, true);
+      for (const id of ["myTraders", "myWallets"]) new MutationObserver(() => { if (active) render(); }).observe(document.getElementById(id), {childList:true,subtree:true});
+    })();
+  </script>
+
 </body>
 </html>
