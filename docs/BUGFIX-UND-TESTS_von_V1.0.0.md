@@ -88,7 +88,7 @@ Der Test ist auf genau den gelieferten Demoexport abgestimmt und verändert die 
 
 Stand: 30.12.2026 · Kennung `20261230-02`
 
-Die neue DB\_BTC.html enthält auch die erste Fehlerkorrektur. Es genügt, diese eine HTML-Datei auszutauschen. Service Point ist davon unabhängig und wurde nicht geändert. Das Dashboard bleibt lokal ohne Server nutzbar; seine bisherigen externen Bibliotheken und Kursdienste bleiben bestehen. Es wurden keine neuen Online-Abhängigkeiten eingeführt.
+Die neue DB\_BTC.html enthält auch die erste Fehlerkorrektur. Es genügt, diese eine HTML-Datei auszutauschen. Das Dashboard bleibt lokal ohne Server nutzbar; seine bisherigen externen Bibliotheken und Kursdienste bleiben bestehen. Es wurden keine neuen Online-Abhängigkeiten eingeführt.
 
 ## Korrekturen
 
