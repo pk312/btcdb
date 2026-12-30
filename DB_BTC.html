@@ -2,7 +2,96 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8" />
-  <meta name="btc-bugfix" content="20261230-01" />
+  <meta name="btc-bugfix" content="20261230-02" />
+  <script>
+// btc-bugfix-20261230-06: Gemeinsame, getestete Buchungs-/Speicherlogik.
+function createBtcStore(storage) {
+  const JOURNAL='btcDashboard.pendingWrite.v1';
+  const APP_KEYS=new Set(['allwallets','alltransactions','traders','transactions','formLanguage','formCurrency','formCurreny','sliderSecValue','sliderMinValue','sliderSecValueBlock','LastBlockHeight','SMstate','cbx_KP_Status','Value_KP','cbx_SM_Status','autoRefreshEnabled','reportSettings','lastAutoBackup','priceHistory','currencyCache','darkModeEnabled','minerIP','SMname','lastReportMonth']);
+  let blocked=false;
+  const clone=x=>JSON.parse(JSON.stringify(x));
+  const fail=code=>{throw new Error(code);};
+  const read=(key,fallback)=>{const raw=storage.getItem(key);return raw===null?fallback:JSON.parse(raw);};
+  function sat(value){if(typeof value!=='number'||!Number.isFinite(value))fail('INVALID_BTC');const scaled=value*1e8,result=Math.round(scaled);if(!Number.isSafeInteger(result)||Math.abs(scaled-result)>Math.max(0.00001,Math.abs(scaled)*Number.EPSILON*4))fail('BTC_PRECISION');return result;}
+  function key(walletId,accountId){return JSON.stringify([walletId,accountId]);}
+  function accounts(wallets){const out=new Map(),walletIds=new Set();if(!Array.isArray(wallets))fail('INVALID_WALLETS');for(const w of wallets){if(!w||typeof w.id!=='string'||walletIds.has(w.id)||typeof w.text!=='string'||!w.text.trim()||!Array.isArray(w.accounts))fail('INVALID_WALLET');walletIds.add(w.id);const ids=new Set();for(const a of w.accounts){if(!a||typeof a.accountId!=='string'||ids.has(a.accountId)||typeof a.name!=='string'||!Array.isArray(a.transactions)||sat(a.balanceBTC)<0)fail('INVALID_ACCOUNT');ids.add(a.accountId);out.set(key(w.id,a.accountId),a);}}return out;}
+  function validate(wallets,transactions,traders){const map=accounts(wallets),ids=new Set();if(!Array.isArray(transactions)||!Array.isArray(traders))fail('INVALID_LIST');for(const t of transactions){if(!t||typeof t.id!=='string'||ids.has(t.id)||!['1','2','3','4','5','6'].includes(t.type)||!map.has(key(t.walletId,t.accountId)))fail('INVALID_TRANSACTION_REFERENCE');ids.add(t.id);for(const prop of ['btcAmount','btcReceiveAmount','lostAmountBTC'])if(sat(t[prop]??0)<0)fail('INVALID_BTC');if(t.type==='6'&&!map.has(key(t.targetWalletId,t.targetAccountId)))fail('INVALID_TARGET');}const traderIds=new Set(),names=new Set();for(const m of traders){if(!m||typeof m.id!=='string'||typeof m.text!=='string'||!m.text.trim()||traderIds.has(m.id)||names.has(m.text.toLowerCase()))fail('INVALID_TRADERS');traderIds.add(m.id);names.add(m.text.toLowerCase());}return map;}
+  function effects(t){const amount=sat(t.type==='5'?(t.lostAmountBTC??0):(t.btcAmount??0)),source=key(t.walletId,t.accountId);if(t.type==='1'||t.type==='3')return [[source,amount]];if(t.type==='6')return [[source,-amount],[key(t.targetWalletId,t.targetAccountId),sat(t.btcReceiveAmount??0)]];return [[source,-amount]];}
+  function apply(wallets,t,direction){const map=accounts(wallets);for(const [id,amount]of effects(t)){const a=map.get(id);if(!a)fail('MISSING_ACCOUNT');const next=sat(a.balanceBTC)+direction*amount;if(!Number.isSafeInteger(next)||next<0)fail('INSUFFICIENT_BALANCE');a.balanceBTC=next/1e8;}}
+  function signature(value){if(Array.isArray(value))return '['+value.map(signature).join(',')+']';if(value&&typeof value==='object')return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+signature(value[k])).join(',')+'}';return JSON.stringify(value);}
+  function oldTransferCopy(local,accountId,ledger){return ledger.some(t=>{if(t.type!=='6'||local.type!=='6'||local.id===t.id)return false;const expected=clone(t);expected.id=local.id;if(accountId===key(t.walletId,t.accountId))expected.btcReceiveAmount=0;else if(accountId===key(t.targetWalletId,t.targetAccountId))expected.btcAmount=0;else return false;return signature(local)===signature(expected);});}
+  function views(wallets,transactions,previous=transactions){const known=new Set([...previous,...transactions].map(t=>t.id)),legacy=previous.filter(t=>t.type==='6');for(const w of wallets)for(const a of w.accounts){const accountId=key(w.id,a.accountId);a.transactions=a.transactions.filter(local=>!known.has(local.id)&&!oldTransferCopy(local,accountId,legacy));for(const t of transactions){if(key(t.walletId,t.accountId)===accountId){const local=clone(t);if(t.type==='6'){local.btcReceiveAmount=0;local.ledgerSide='source';}a.transactions.push(local);}else if(t.type==='6'&&key(t.targetWalletId,t.targetAccountId)===accountId){const local=clone(t);local.btcAmount=0;local.walletId=t.targetWalletId;local.accountId=t.targetAccountId;local.sourceWalletId=t.walletId;local.sourceAccountId=t.accountId;local.ledgerSide='target';a.transactions.push(local);}}}}
+  function restore(before){let error=null;for(const [k,v]of Object.entries(before).reverse())try{if(v===null)storage.removeItem(k);else storage.setItem(k,v);}catch(e){error=e;}if(error)throw error;}
+  function recover(){const raw=storage.getItem(JOURNAL);if(raw===null)return;try{const j=JSON.parse(raw);if(j.version!==1||!j.before||typeof j.before!=='object'||Array.isArray(j.before)||Object.entries(j.before).some(([k,v])=>!APP_KEYS.has(k)||!(v===null||typeof v==='string')))fail('INVALID_JOURNAL');restore(j.before);storage.removeItem(JOURNAL);}catch{blocked=true;}}
+  recover();
+  function commit(updates){if(blocked||storage.getItem(JOURNAL)!==null)fail('STORAGE_RECOVERY_REQUIRED');if(!updates||Object.entries(updates).some(([k,v])=>!APP_KEYS.has(k)||typeof v!=='string'))fail('INVALID_STORAGE_UPDATE');const before=Object.fromEntries(Object.keys(updates).map(k=>[k,storage.getItem(k)]));try{storage.setItem(JOURNAL,JSON.stringify({version:1,before}));}catch{fail('STORAGE_WRITE_FAILED');}try{for(const [k,v]of Object.entries(updates))storage.setItem(k,v);storage.removeItem(JOURNAL);}catch{try{restore(before);storage.removeItem(JOURNAL);}catch{blocked=true;}fail('STORAGE_WRITE_FAILED');}}
+  function snapshot(){if(blocked||storage.getItem(JOURNAL)!==null)fail('STORAGE_RECOVERY_REQUIRED');const state={wallets:read('allwallets',[]),transactions:read('alltransactions',[]),traders:read('traders',[])};validate(state.wallets,state.transactions,state.traders);return state;}
+  function persist(s){validate(s.wallets,s.transactions,s.traders);commit({allwallets:JSON.stringify(s.wallets),alltransactions:JSON.stringify(s.transactions),traders:JSON.stringify(s.traders)});return s;}
+  function legacyLoss(s,t){if(t.type!=='5'||sat(t.lostAmountBTC??0)!==0)return false;const ids=new Set(s.transactions.map(x=>x.id));return s.wallets.some(w=>w.id===t.walletId&&w.accounts.some(a=>a.transactions.some(x=>x.type==='5'&&!ids.has(x.id)&&x.date===t.date&&sat(x.lostAmountBTC??0)>0)));}
+  function checkNew(t){if(!['1','2','3','4','5','6'].includes(t.type))fail('INVALID_TYPE');if(t.type!=='5'&&sat(t.btcAmount)<=0)fail('INVALID_BTC');if(t.type==='6'&&(sat(t.btcReceiveAmount)<=0||sat(t.btcReceiveAmount)>sat(t.btcAmount)||key(t.walletId,t.accountId)===key(t.targetWalletId,t.targetAccountId)))fail('INVALID_TRANSFER');}
+  function add(input,newId){checkNew(input);const s=snapshot(),previous=clone(s.transactions),t=clone(input);if(s.transactions.some(x=>x.id===t.id))fail('DUPLICATE_TRANSACTION');checkNew(t);accounts(s.wallets).has(key(t.walletId,t.accountId))||fail('MISSING_ACCOUNT');const records=[];
+   if(t.type==='5'){const wallet=s.wallets.find(w=>w.id===t.walletId),groupId=newId();for(const a of wallet.accounts)if(sat(a.balanceBTC)>0){const loss={...t,id:newId(),accountId:a.accountId,btcAmount:0,btcReceiveAmount:0,lostAmountBTC:a.balanceBTC,lossGroupId:groupId};apply(s.wallets,loss,1);records.push(loss);}if(!records.length)fail('EMPTY_LOSS');}
+   else{t.lostAmountBTC=0;apply(s.wallets,t,1);records.push(t);}s.transactions.push(...records);views(s.wallets,s.transactions,previous);return persist(s);
+  }
+  function remove(id){const s=snapshot(),old=s.transactions.find(t=>t.id===id);if(!old)fail('TRANSACTION_NOT_FOUND');if(legacyLoss(s,old))fail('LEGACY_LOSS_REVIEW');apply(s.wallets,old,-1);const previous=s.transactions;s.transactions=s.transactions.filter(t=>t.id!==id);views(s.wallets,s.transactions,previous);return persist(s);}
+  function update(id,input){
+    const s=snapshot(),old=s.transactions.find(t=>t.id===id);if(!old)fail('TRANSACTION_NOT_FOUND');if(legacyLoss(s,old))fail('LEGACY_LOSS_REVIEW');
+    const previous=clone(s.transactions),t={...clone(input),id},map=accounts(s.wallets);
+    if(t.type==='5'){
+      const accountKey=key(t.walletId,t.accountId),a=map.get(accountKey);if(!a)fail('MISSING_ACCOUNT');
+      const undo=effects(old).filter(([k])=>k===accountKey).reduce((n,[,value])=>n-value,0);
+      t.lostAmountBTC=old.type==='5'?old.lostAmountBTC:(sat(a.balanceBTC)+undo)/1e8;
+      t.btcAmount=0;t.btcReceiveAmount=0;if(sat(t.lostAmountBTC)<=0)fail('EMPTY_LOSS');if(old.lossGroupId)t.lossGroupId=old.lossGroupId;
+    }else t.lostAmountBTC=0;
+    checkNew(t);
+    const deltas=new Map();for(const [record,direction]of [[old,-1],[t,1]])for(const [k,value]of effects(record))deltas.set(k,(deltas.get(k)||0)+direction*value);
+    for(const [k,delta]of deltas){const a=map.get(k);if(!a)fail('MISSING_ACCOUNT');const next=sat(a.balanceBTC)+delta;if(!Number.isSafeInteger(next)||next<0)fail('INSUFFICIENT_BALANCE');a.balanceBTC=next/1e8;}
+    s.transactions=s.transactions.map(row=>row.id===id?t:row);views(s.wallets,s.transactions,previous);return persist(s);
+  }
+  function renameTrader(id,text){const s=snapshot(),m=s.traders.find(row=>row.id===id);if(!m||typeof text!=='string'||!text.trim())fail('INVALID_TRADER');text=text.trim();if(s.traders.some(row=>row.id!==id&&row.text.toLowerCase()===text.toLowerCase()))fail('DUPLICATE_TRADER');const old=m.text;m.text=text;for(const t of s.transactions)if(t.merchantId===old)t.merchantId=text;for(const w of s.wallets)for(const a of w.accounts)for(const t of a.transactions)if(t.merchantId===old)t.merchantId=text;return persist(s);}
+  function importBackup(data){if(!data||typeof data!=='object'||Array.isArray(data)||!['allwallets','alltransactions','traders'].every(k=>typeof data[k]==='string'))fail('INVALID_BACKUP');const updates={};for(const [k,v]of Object.entries(data))if(APP_KEYS.has(k)){if(typeof v!=='string')fail('INVALID_BACKUP');updates[k]=v;}validate(JSON.parse(data.allwallets),JSON.parse(data.alltransactions),JSON.parse(data.traders));for(const k of ['priceHistory','currencyCache','reportSettings'])if(k in updates){const v=JSON.parse(updates[k]);if(k==='priceHistory'?!Array.isArray(v):!v||typeof v!=='object'||Array.isArray(v))fail('INVALID_BACKUP');}commit(updates);return Object.keys(updates).length;}
+  return {snapshot,commit,add,remove,update,renameTrader,importBackup,sat,views,validate,get blocked(){return blocked;}};
+}
+const BTCStore=createBtcStore(localStorage);
+// btc-bugfix-20261230-07: UI liest frische Daten und verwendet die gemeinsame Buchungslogik.
+function btcFixFailure(error) {
+  const code=error&&/^[A-Z_]+$/.test(error.message)?error.message:'OPERATION_FAILED';
+  const keys={INSUFFICIENT_BALANCE:'btcFix.balance',INVALID_TRANSFER:'btcFix.transfer',LEGACY_LOSS_REVIEW:'btcFix.legacyLoss',STORAGE_RECOVERY_REQUIRED:'btcFix.recovery',STORAGE_WRITE_FAILED:'btcFix.storage',EMPTY_LOSS:'btcFix.emptyLoss'};
+  console.warn('[btc-fix]',code);
+  alert(getTranslation(keys[code]||'btcFix.invalid')+' ['+code+']');
+}
+function btcFixRefresh() {
+  for(const fn of [loadItems,load_TrItems,walletloadItems,loadSummaryTable])try{fn();}catch{console.warn('[btc-fix] Anzeige bitte neu laden.');}
+}
+function btcFixTransaction(edit,id) {
+  const state=BTCStore.snapshot();
+  const value=name=>document.getElementById(name)?.value||'';
+  const names=edit?{date:'trxDateEdit',wallet:'trxSourceWalletEdit',target:'trxRecWalletEdit',merchant:'trxTraderEdit',fiat:'trxFiatAmountEdit',fee:'trxFiatFeeEdit',btc:'trxBTCEdit',receive:'trxRecBTCEdit',btcFee:'trxBtcFeeEdit',price:'trxBtcRateEdit',text:'trxKeyEdit',comment:'trxCommentEdit'}:{date:'trxDate',wallet:'trxWallet',target:'trxRecWallet',merchant:'trxTrader',fiat:'trxFiat',fee:'trxFees',btc:'trxBTC',receive:'trxRecBTC',btcFee:'btcFee',price:'trxRate',text:'trxKey',comment:'trxComment'};
+  const type=String(edit?value('trxTypeSelectEdit'):bookSelect),source=findWalletAndAccount(value(names.wallet),state.wallets),target=type==='6'?findWalletAndAccount(value(names.target),state.wallets):null;
+  if(!source?.account||type==='6'&&!target?.account)throw new Error('MISSING_ACCOUNT');
+  const rawDate=value(names.date);if(!rawDate||!Number.isFinite(new Date(rawDate).getTime()))throw new Error('INVALID_DATE');
+  const number=name=>{const raw=value(name);const result=raw===''?0:Number(raw);if(!Number.isFinite(result)||result<0)throw new Error('INVALID_AMOUNT');return result;};
+  const normal=type==='1'||type==='2',receive=type==='6',loss=type==='5';
+  const fiatAmount=normal?number(names.fiat):0,fiatFee=normal||receive?number(names.fee):0,btcAmount=loss?0:number(names.btc);
+  return {id:id||crypto.randomUUID(),date:new Date(rawDate).toISOString(),type,walletId:source.wallet.id,accountId:source.account.accountId,targetWalletId:target?.wallet.id||null,targetAccountId:target?.account.accountId||null,merchantId:normal?(value(names.merchant).trim()||null):null,fiatAmount,fiatFee,btcAmount,btcReceiveAmount:receive?number(names.receive):0,btcFee:normal||receive?number(names.btcFee):0,fiatFeeReported:fiatFee,priceReported:normal?number(names.price):0,priceCalculated:type==='1'&&btcAmount>0?(fiatAmount-fiatFee)/btcAmount:0,transactiontext:receive?value(names.target):value(names.text),comment:value(names.comment),lostAmountBTC:0,transactionCurrency:String(edit?value('currencySelectEdit')||'eur':formCurrency||'eur').toLowerCase()};
+}
+// Filters use the actual transaction schema, never the obsolete values[] array.
+function btcFilterTransactions(transactions,filters={},wallets=[]) {
+  const contains=(value,search)=>!search||String(value??'').toLocaleLowerCase().includes(String(search).toLocaleLowerCase());
+  return transactions.filter(t=>{
+    if(filters.type&&t.type!==String(filters.type))return false;
+    const date=new Date(t.date).getTime();
+    if(filters.from&&(!Number.isFinite(date)||date<new Date(filters.from+'T00:00:00').getTime()))return false;
+    if(filters.to&&(!Number.isFinite(date)||date>new Date(filters.to+'T23:59:59.999').getTime()))return false;
+    if(filters.currency&&String(t.transactionCurrency).toLowerCase()!==filters.currency.toLowerCase())return false;
+    if(filters.wallet){const names=[[t.walletId,t.accountId],[t.targetWalletId,t.targetAccountId]].map(([wid,aid])=>{const w=wallets.find(x=>x.id===wid),a=w?.accounts.find(x=>x.accountId===aid);return w? w.text+' '+(a?.name||''):'';});if(!names.some(n=>contains(n,filters.wallet)))return false;}
+    if(filters.amount!==undefined&&filters.amount!==''&&Number(t.fiatAmount)!==Number(filters.amount))return false;
+    if(filters.rate!==undefined&&filters.rate!==''&&Number(t.priceReported)!==Number(filters.rate))return false;
+    return contains(t.transactiontext,filters.text)&&contains(t.comment,filters.comment);
+  });
+}
+
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>0.3.0</title>
 
@@ -2551,7 +2640,7 @@
                       <div style="display: flex; gap: 0px; float: right;">
                         <div class="ShowHelp help-icon" data-topic="priceHistory24h"><i id="help_4" class="question circle outline icon"></i></div><!--2.1.1-->
                         <div><i class="large grey history icon"></i></div>
-                        <select style="display: none;" id="currencySelect" onclick="event.stopPropagation()">
+                        <select style="display: none;" id="currencySelectMarket" onclick="event.stopPropagation()">
                           <option value="eur">EUR</option>
                           <option value="usd">USD</option>
                         </select>
@@ -2835,7 +2924,7 @@
             <td rowspan="2">
               <div style="width: 60%; border: 1px solid rgb(133, 93, 2); border-radius: 5px; padding: 5px;">
                 <div class="table-scroll">
-                  <table id="trxSummary" class="ui very compact table sumGeneral fixed-header">
+                  <table id="trxSummaryHead" class="ui very compact table sumGeneral fixed-header">
                     <thead><tr>
                       <th></th>
                       <th><i class="money bill alternate outline icon"></i></th>
@@ -3088,13 +3177,13 @@
 									
 									<div class="ui label help-icon" data-topic="book.targetWallet"><i class="wallet icon"></i></div>
 								</div>
-								<div style="display: block; margin-top: -3px;" id="dvEditWallet">
-                  <button id="OpenWalletEditor" class="mini circular ui icon button">
+								<div style="display: block; margin-top: -3px;" id="dvEditReceiveWallet">
+                  <button id="OpenReceiveWalletEditor" class="mini circular ui icon button">
                     <i class="edit outline icon"></i>
                   </button>
                 </div>
-								<div style="display: none; margin-top: -3px;" id="dvEnterWallet">
-									<button id="enterNewWallet" class="mini blue circular ui icon button">
+								<div style="display: none; margin-top: -3px;" id="dvEnterReceiveWallet">
+									<button id="enterNewReceiveWallet" class="mini blue circular ui icon button">
 										<i class="save outline icon"></i>
 									</button>
 								</div>
@@ -3419,7 +3508,7 @@
                           <option value="2"><label data-i18n="transactionType.Sell">3.3.5</label></option>
                           <option value="3"><label data-i18n="transactionType.Receive">3.3.6</label></option>
                           <option value="4"><label data-i18n="transactionType.Send">3.3.7</label></option>
-                          <option value="4"><label data-i18n="transactionType.Lost">3.3.8</label></option>
+                          <option value="5"><label data-i18n="transactionType.Lost">3.3.8</label></option>
                           <option value="6"><label data-i18n="sum.edt.transfer">3.3.64</label></option>
                         </select>
                         <div class="ui label"><i class="question icon"></i></div>
@@ -3467,7 +3556,7 @@
                     <div id="divSearchPricBTC">
 								      <div class="ui right labeled input custom-labeled" style="width: 150px">
 									      <input type="number" id="searchTrxRate" placeholder="3.3.15" data-i18n-placeholder="placeholder.priceBTC"><!--3.3.15-->
-									      <div class="ui label" id="currBTCPrice"><p class="currSym">€</p></div>
+									      <div class="ui label" id="searchBTCPrice"><p class="currSym">€</p></div>
 								      </div>
 							      </div>
                   </td>
@@ -3491,7 +3580,7 @@
                   </td>
 
                   <td style="width: 40px;">
-                    <button class="blue mini circular ui icon button" id="openSearch">
+                    <button class="blue mini circular ui icon button" id="applySearch">
                       <i class="search icon"></i>
                     </button>
                   </td>
@@ -3714,7 +3803,7 @@
                     <div>
 								      <div class="ui right labeled input custom-labeled" style="width: 150px">
 									      <input type="number" id="trxBtcRateEdit" placeholder="3.3.15" data-i18n-placeholder="placeholder.priceBTC"><!--3.3.15-->
-									      <div class="ui label help-icon" data-topic="edit.BtcRate" id="currBTCPrice"><p class="currSym">€</p></div>
+									      <div class="ui label help-icon" data-topic="edit.BtcRate" id="editBTCPrice"><p class="currSym">€</p></div>
 								      </div>
 							      </div>
                   </div>
@@ -4297,7 +4386,7 @@
   <div class="ui accordion" id="acc_Disclaimer"><!--acc008-->
     <div class="ui yellow segment">
       <div class="title" style="text-align: center;"><!--acc004.x001-->
-        <table style="width: 100%; border-collapse: collapse;" id="tbl_Charts">
+        <table style="width: 100%; border-collapse: collapse;" id="tbl_Documentation">
           <thead>
             <tr>
               <td>
@@ -4417,7 +4506,7 @@
   </div>
 
   <div id="notify"></div>
-  <div id="contentArea"></div>
+  <div id="contentAreaSpare"></div>
 	<div id="helpTooltip" class="help-tooltip"></div>
 
   <div id="deleteDialog" class="modal" style="display:none;">
@@ -14291,6 +14380,10 @@
         us: enTranslations
     };
 
+    // btc-bugfix-20261230-08: Neue Meldungen DE/EN; andere Sprachen nutzen EN fuer diese neuen Hinweise.
+    for (const [code,map] of Object.entries(translations)) Object.assign(map,{"btcFix.balance": "Not saved: this change would cause a negative BTC balance. Review dependent transactions first.", "btcFix.transfer": "Not saved: source and destination accounts must differ. Received BTC must be positive and no greater than sent BTC.", "btcFix.legacyLoss": "This legacy loss cannot be linked unambiguously to its account entries. Review the data before editing or deleting it.", "btcFix.recovery": "Not saved: a previous write needs recovery. Reload; if the error persists, retain the backup and contact Alex.", "btcFix.storage": "Saving failed. The previous state was restored where possible. Reload and verify before further changes.", "btcFix.invalid": "Not saved: inputs or stored references are invalid. Please review.", "btcFix.emptyLoss": "No loss recorded: the selected wallet has no positive BTC balance.", "btcFix.importReload": "Dashboard data imported. The page will now reload.", "btcFix.changed": "Transaction updated successfully."});
+    Object.assign(translations.de,{"btcFix.balance": "Nicht gespeichert: Die Änderung würde einen negativen BTC-Bestand verursachen. Abhängige Buchungen zuerst prüfen.", "btcFix.transfer": "Nicht gespeichert: Quell- und Zielaccount müssen verschieden sein. Empfangsmenge muss positiv und höchstens so groß wie die Sendemenge sein.", "btcFix.legacyLoss": "Dieser alte Verlustdatensatz ist nicht eindeutig mit den Account-Einträgen verknüpft. Vor Änderung oder Löschung ist eine gesonderte Datenprüfung nötig.", "btcFix.recovery": "Nicht gespeichert: Ein früherer Schreibvorgang muss wiederhergestellt werden. Seite neu laden; bleibt der Fehler bestehen, Sicherung aufbewahren und Alex kontaktieren.", "btcFix.storage": "Speicherung fehlgeschlagen. Der vorherige Stand wurde nach Möglichkeit wiederhergestellt. Vor weiteren Änderungen neu laden und prüfen.", "btcFix.invalid": "Nicht gespeichert: Eingaben oder gespeicherte Verknüpfungen sind ungültig. Bitte prüfen.", "btcFix.emptyLoss": "Keine Verlustbuchung gespeichert: Die ausgewählte Wallet hat keinen positiven BTC-Bestand.", "btcFix.importReload": "Dashboard-Daten importiert. Die Seite wird jetzt neu geladen.", "btcFix.changed": "Datensatz erfolgreich geändert."});
+
     function getTranslation(key) {
       const langData = translations[LangSel] || {};
       const defaultLangData = translations[formLanguage] || {};
@@ -14892,7 +14985,7 @@
     }
 
     function extractTimestampFromFilename(filename) {
-      const match = filename.match(/localStorage_backup_(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})\.json$/);
+      const match = filename.match(/(?:localStorage_backup_|BTC-DB_backup_|_BTC-DB_DEMO_)(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})\.json$/);
       if (match) {
         const datePart = match[1];
         const timePart = match[2].replace(/-/g, ":");
@@ -14905,50 +14998,21 @@
       const reader = new FileReader();
       reader.onload = function(event) {
         try {
-            const data = JSON.parse(event.target.result);
-
-            if (typeof data !== "object" || data === null) {
-                throw new Error(getTranslation("mem.invalidFormat"));//0.5.5
-            }
-
-            const backupTime = extractTimestampFromFilename(file.name);
-
-            let confirmMsg = getTranslation("mem.override.warning");//0.5.6
-            if (backupTime) {
-                confirmMsg += `\n{getTranslation("mem.backup.date")}: ${backupTime}`;//0.5.7
-            }
-            confirmMsg += `\n${getTranslation("backup.continueQuestion")}`;//0.5.8
-            if (!confirm(confirmMsg)) {
-              return;
-            }
-
-            localStorage.clear();
-            for (const [key, value] of Object.entries(data)) {
-              localStorage.setItem(key, value);
-            }
-
-            document.getElementById("bkp_status").textContent =
-              backupTime
-                ? `${getTranslation("mem.datebackup.restored")} ${backupTime}`
-                : getTranslation("mem.backup.restored");//0.5.9/0.5.10
-					
-			      document.getElementById("bkp_status_head").textContent =
-              backupTime
-                ? `${getTranslation("mem.datebackup.restored")} ${backupTime}`
-                : getTranslation("mem.backup.restored");
-					
-        } catch (err) {
-          console.error(err);
-          document.getElementById("bkp_status").textContent = 
-            `${getTranslation("mem.backup.importError")}: ${err.message}`;//0.5.11
-			    document.getElementById("bkp_status_head").textContent = 
-            `${getTranslation("mem.backup.importError")}: ${err.message}`;
-        }
+          const data = JSON.parse(event.target.result);
+          if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("INVALID_BACKUP");
+          const time = extractTimestampFromFilename(file.name);
+          let message = getTranslation("mem.override.warning");
+          if (time) message += "\n" + getTranslation("mem.backup.date") + ": " + time;
+          message += "\n" + getTranslation("backup.continueQuestion");
+          if (!confirm(message)) return;
+          BTCStore.importBackup(data);
+          document.getElementById("bkp_status").textContent = getTranslation("mem.backup.restored");
+          document.getElementById("bkp_status_head").textContent = getTranslation("mem.backup.restored");
+          alert(getTranslation("btcFix.importReload"));
+          location.reload();
+        } catch (error) { btcFixFailure(error); }
       };
-      reader.onerror = function() {
-        document.getElementById("bkp_status").textContent = getTranslation("mem.backup.readError");//0.5.12
-		    document.getElementById("bkp_status_head").textContent = getTranslation("mem.backup.readError");
-      };
+      reader.onerror = function() { alert(getTranslation("mem.backup.readError")); };
       reader.readAsText(file);
     }
 
@@ -15252,7 +15316,8 @@
     }
 
     function save_TrItems() {
-      localStorage.setItem(STORAGE_TRD_KEY, JSON.stringify(tr_items));
+      try { BTCStore.commit({traders:JSON.stringify(tr_items)}); return true; }
+      catch(error) { try { tr_items=BTCStore.snapshot().traders; } catch {} btcFixFailure(error); return false; }
     }
 
     function sort_TrItems() {
@@ -15306,6 +15371,7 @@
     }
 
     function saveNewTrader(text) {
+      try { tr_items = BTCStore.snapshot().traders; } catch(error) { btcFixFailure(error); return; }
       if (!text) {
         alert(getTranslation("js.trader.missingText")); //0.5.15
         return;
@@ -15317,7 +15383,7 @@
       const id = generateId();
       tr_items.push({ id, text });
       sort_TrItems();
-      save_TrItems();
+      if (!save_TrItems()) return;
       renderDrdwnTraders();
       renderTraderList();
       document.getElementById("dvEnterTrader").style.display = "none";
@@ -15367,29 +15433,15 @@
 
     document.getElementById("saveChgTrader").addEventListener("click", () => {
       if (!tr_editId) return;
-      const newText = document.getElementById("trxTrader").value.trim();
-      if (!newText) {
-        alert(getTranslation("js.trader.missingText"));//0.5.15
-        return;
-      }
-      if (tr_items.some(i => i.text.toLowerCase() === newText.toLowerCase() && i.id !== tr_editId)) {
-        alert(getTranslation("js.trader.entryExists"));//0.5.16
-        return;
-      }
-      const item = tr_items.find(i => i.id === tr_editId);
-      if (item) {
-        item.text = newText;
-        sort_TrItems();
-        save_TrItems();
-        renderDrdwnTraders();
-        renderTraderList();
-        document.getElementById("trxTrader").value = "";
-        tr_editId = null;
-        document.getElementById("saveChgTrader").disabled = true;
-      }
+      const text = document.getElementById("trxTrader").value.trim();
+      try { BTCStore.renameTrader(tr_editId, text); }
+      catch (error) { btcFixFailure(error); return; }
+      load_TrItems(); document.getElementById("trxTrader").value = ""; tr_editId = null;
+      document.getElementById("saveChgTrader").disabled = true;
     });
 
     document.getElementById("deleteTrader").addEventListener("click", () => {
+      try { tr_items = BTCStore.snapshot().traders; } catch(error) { btcFixFailure(error); return; }
       const selectedId = document.getElementById("drdwnTraders").value;
       const selectedText = document.getElementById("trxTrader").value;
       if (!selectedId) {
@@ -15398,13 +15450,13 @@
       }
       const transactions = loadTrxList();
       const isReferenced = transactions.some(b => b.merchantId === selectedText);
-      if (isReferenced) {
+      if (isReferenced || wallet.accounts.some(a => a.accountId===accountId && (a.balanceBTC!==0 || a.transactions.length>0))) {
         alert(getTranslation("js.trader.entryUsed"));//0.5.18
         return;
       }
       if (confirm("Diesen Eintrag wirklich löschen?")) {
         tr_items = tr_items.filter(i => i.id !== selectedId);
-        save_TrItems();
+        if (!save_TrItems()) return;
         renderDrdwnTraders();
         renderTraderList();
         document.getElementById("trxTrader").value = "";
@@ -15451,15 +15503,13 @@
 
     // btc-bugfix-20261230-01: Vor Metadaten-Aenderungen aktuelle Buchungsdaten lesen.
     function refreshWalletEditorData() {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      const current = saved ? JSON.parse(saved) : [];
-      if (!Array.isArray(current)) throw new Error("Invalid wallet storage");
-      items = current;
-      return items;
+      try { items=BTCStore.snapshot().wallets; return items; }
+      catch(error) { btcFixFailure(error); return null; }
     }
 
     function saveItems() {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+      try { BTCStore.commit({allwallets:JSON.stringify(items)}); return true; }
+      catch(error) { refreshWalletEditorData(); btcFixFailure(error); return false; }
     }
 
     function sortItems() {
@@ -15559,7 +15609,7 @@
     }
 
     function saveNewWallet(text) {
-      refreshWalletEditorData();
+      if (!refreshWalletEditorData()) return;
 		  if (!text) {
 			  alert("Bitte einen Text eingeben.");
 			  return;
@@ -15594,7 +15644,7 @@
 		  }
 
 		  sortItems();
-		  saveItems();
+		  if (!saveItems()) return;
 		  renderDrdwnWallets();
 		  renderWalletList();
 
@@ -15606,7 +15656,7 @@
       if (e.key === "Enter") {
         e.preventDefault();
         const text = e.target.value.trim();
-        refreshWalletEditorData();
+        if (!refreshWalletEditorData()) return;
         if (!findWalletAndAccount(text, items)) saveNewWallet(text);
       }
     });
@@ -15676,7 +15726,7 @@
 	  });
 
     document.getElementById("saveChgWallet").addEventListener("click", () => {
-      refreshWalletEditorData();
+      if (!refreshWalletEditorData()) return;
 		  if (!editId) return;
 
 		  const [walletId, accountId] = editId.split(":");
@@ -15716,7 +15766,7 @@
 		  }
 
 		  sortItems();
-		  saveItems();
+		  if (!saveItems()) return;
 		  renderDrdwnWallets();
 		  renderWalletList();
 
@@ -15732,7 +15782,7 @@
 	  });
 
     document.getElementById("deleteWallet").addEventListener("click", () => {
-      refreshWalletEditorData();
+      if (!refreshWalletEditorData()) return;
 		  const selectedValue = document.getElementById("drdwnWallets").value;
 			if (!selectedValue) {
 				alert(getTranslation("js.trader.selectEntry"));//0.5.17
@@ -15760,7 +15810,7 @@
 			    items = items.filter(i => i.id !== walletId);
 			  }
 
-			  saveItems();
+			  if (!saveItems()) return;
 			  renderDrdwnWallets();
 			  renderWalletList();
 
@@ -15780,7 +15830,7 @@
 	  });
 
     document.getElementById("addAccount").addEventListener("click", () => {
-      refreshWalletEditorData();
+      if (!refreshWalletEditorData()) return;
       if (!editId) return;
 
       const [walletId] = editId.split(":");
@@ -15805,7 +15855,7 @@
         balanceBTC: 0
       });
 
-      saveItems();
+      if (!saveItems()) return;
       renderDrdwnWallets();
       renderWalletList();
 
@@ -16429,7 +16479,7 @@
 
     document.getElementById("ConfirmBooking").addEventListener("click", function() {
       
-      saveTransaction();
+      if (!saveTransaction()) return;
       const transactions = JSON.parse(localStorage.getItem("alltransactions") || "[]");
       
       loadTable({}, 1, 10);
@@ -16442,132 +16492,12 @@
   <!-- sct0056 -------------------------------------------------------------------------------------------------------------------------->
   <script>
     function saveTransaction() {
-      const rawDate = document.getElementById("trxDate").value;
-      const isoDate = rawDate ? new Date(rawDate).toISOString() : null;
-
-      const walletInput = document.getElementById("trxWallet").value;
-      const recWalletInput = document.getElementById("trxRecWallet").value;
-
-      let allwallets = JSON.parse(localStorage.getItem("allwallets") || "[]");
-
-      const sender = findWalletAndAccount(walletInput, allwallets);
-      const receiver = findWalletAndAccount(recWalletInput, allwallets);
-
-      let walletObj = sender ? sender.wallet : null;
-      let account = sender ? sender.account : null;
-
-      let recWalletObj = receiver ? receiver.wallet : null;
-      let recAccount = receiver ? receiver.account : null;
-
-      if (account && (bookSelect === "2" || bookSelect === "4" || bookSelect === "6")) {
-        const btcAmount = parseFloat(document.getElementById("trxBTC")?.value || 0);
-        if (btcAmount > account.balanceBTC) {
-          alert(getTranslation("js.trx.exceedsBtc"));//0.5.26
-          return;
-        }
-      }
-
-      const trx = {
-        id: crypto.randomUUID(),
-        date: isoDate,
-        type: bookSelect,
-        walletId: walletObj ? walletObj.id : null,
-        accountId: account ? account.accountId : null,
-        targetWalletId: recWalletObj ? recWalletObj.id : null,
-        targetAccountId: recAccount ? recAccount.accountId : null,
-        merchantId: document.getElementById("trxTrader")?.value || null,
-        fiatAmount: parseFloat(document.getElementById("trxFiat")?.value || 0),
-        fiatFee: parseFloat(document.getElementById("trxFees")?.value || 0),
-        btcAmount: parseFloat(document.getElementById("trxBTC")?.value || 0),
-        btcReceiveAmount: parseFloat(document.getElementById("trxRecBTC")?.value || 0),
-        btcFee: parseFloat(document.getElementById("btcFee")?.value || 0),
-        fiatFeeReported: parseFloat(document.getElementById("trxFees")?.value || 0),
-        priceReported: parseFloat(document.getElementById("trxRate")?.value || 0),
-        priceCalculated: 0,
-        transactiontext: document.getElementById("trxKey")?.value || "",
-        comment: document.getElementById("trxComment")?.value || "",
-        lostAmountBTC: 0,
-        transactionCurrency: formCurrency
-      };
-
-      if (trx.type === "1" && trx.fiatAmount > 0 && trx.btcAmount > 0 && trx.fiatFee > 0) {
-        trx.priceCalculated = (trx.fiatAmount - trx.fiatFee) / trx.btcAmount;
-      }
-
-      let alltransactions = JSON.parse(localStorage.getItem("alltransactions") || "[]");
-      if (trx.type === "6") {
-        trx.transactiontext = recWalletInput;
-        trx.fiatAmount = "";
-        trx.priceReported = "";
-      }
-      alltransactions.push(trx);
-      localStorage.setItem("alltransactions", JSON.stringify(alltransactions));
-
-      const wallet = allwallets.find(w => w.id === trx.walletId);
-      if (wallet) {
-        let acc = wallet.accounts.find(a => a.accountId === trx.accountId);
-        if (!acc && wallet.accounts.length > 0) {
-          acc = wallet.accounts[0];
-          trx.accountId = acc.accountId;
-        }
-
-        if (acc) {
-          switch (trx.type) {
-            case "1":
-            case "3":
-              acc.balanceBTC += trx.btcAmount;
-              break;
-            case "2":
-            case "4":
-              acc.balanceBTC -= trx.btcAmount;
-              break;
-            case "5":
-              wallet.accounts.forEach(accLost => {
-                if (accLost.balanceBTC > 0) {
-                  const lostTrx = {
-                    ...trx,
-                    id: crypto.randomUUID(),
-                    accountId: accLost.accountId,
-                    lostAmountBTC: accLost.balanceBTC
-                  };
-                  accLost.balanceBTC = 0;
-                  accLost.transactions.push(lostTrx);
-                  alltransactions.push(lostTrx);
-                }
-              });
-              break;
-            case "6":
-              acc.balanceBTC -= trx.btcAmount;
-              const senderTrx = { ...trx, id: crypto.randomUUID(), btcReceiveAmount: 0 };
-              acc.transactions.push(senderTrx);
-
-              const targetWallet = allwallets.find(w => w.id === trx.targetWalletId);
-              if (targetWallet) {
-                let targetAcc = targetWallet.accounts.find(a => a.accountId === trx.targetAccountId);
-                if (!targetAcc && targetWallet.accounts.length > 0) {
-                  targetAcc = targetWallet.accounts[0];
-                  trx.targetAccountId = targetAcc.accountId;
-                }
-                if (targetAcc) {
-                  targetAcc.balanceBTC += trx.btcReceiveAmount;
-                  const receiverTrx = { ...trx, id: crypto.randomUUID(), btcAmount: 0 };
-                  targetAcc.transactions.push(receiverTrx);
-                }
-              }
-              break;
-          }
-          acc.transactions.push(trx);
-        }
-      }
-
-      localStorage.setItem("allwallets", JSON.stringify(allwallets));
-      alert(getTranslation("js.trx.saved"));//0.5.27
-
-      resetTypes();
-      resetColors();
-      bookingCancel();
-      resetBookingFields();
-      bookingStarted = false;
+      try { BTCStore.add(btcFixTransaction(false), () => crypto.randomUUID()); }
+      catch (error) { btcFixFailure(error); return false; }
+      btcFixRefresh();
+      alert(getTranslation("js.trx.saved"));
+      resetTypes(); resetColors(); bookingCancel(); resetBookingFields(); bookingStarted = false;
+      return true;
     }
   </script>
 
@@ -16808,33 +16738,7 @@
         console.error(getTranslation("js.error.priceHistory"), e);
       }
 
-      transactions = transactions.filter(record => {
-        let match = true;
-        if (filters.type && filters.type.trim() !== "") {
-            match = match && record.values[0].toLowerCase().includes(filters.type.toLowerCase());
-        }
-        if (filters.from && filters.from.trim() !== "") {
-            const recDate = new Date(record.date);
-            if (!isNaN(recDate)) match = match && recDate >= new Date(filters.from);
-            else match = false;
-        }
-        if (filters.to && filters.to.trim() !== "") {
-            const recDate = new Date(record.date);
-            if (!isNaN(recDate)) match = match && recDate <= new Date(filters.to);
-            else match = false;
-        }
-        if (filters.minAmount && !isNaN(parseFloat(filters.minAmount))) {
-            const amount = parseFloat(record.values[4]);
-            if (!isNaN(amount)) match = match && amount >= parseFloat(filters.minAmount);
-            else match = false;
-        }
-        if (filters.maxAmount && !isNaN(parseFloat(filters.maxAmount))) {
-            const amount = parseFloat(record.values[4]);
-            if (!isNaN(amount)) match = match && amount <= parseFloat(filters.maxAmount);
-            else match = false;
-        }
-        return match;
-      });
+      transactions = btcFilterTransactions(transactions, filters, JSON.parse(localStorage.getItem('allwallets') || '[]'));
 
       transactions.sort((a, b) => {
         const dateA = new Date(a.date);
@@ -17086,39 +16990,13 @@
       });
     });
 
-    function deleteTransaction(selectedTrxId) {
-      const confirmDelete = confirm(
-        `${getTranslation("js.trx.confirmDelete1")}\n\n` +
-        `${getTranslation("js.trx.confirmDelete2")}`
-      );//0.5.28/0.5.29
-
-      if (!confirmDelete) return;
-
-      let allTransactions = JSON.parse(localStorage.getItem("alltransactions")) || [];
-      allTransactions = allTransactions.filter(t => t.id !== selectedTrxId);
-      localStorage.setItem("alltransactions", JSON.stringify(allTransactions));
-
-      let allWallets = JSON.parse(localStorage.getItem("allwallets")) || [];
-      allWallets = allWallets.map(wallet => {
-        return {
-          ...wallet,
-          accounts: wallet.accounts.map(acc => {
-            return {
-              ...acc,
-              transactions: acc.transactions
-              ? acc.transactions.filter(t => t.id !== selectedTrxId)
-              : []
-            };
-          })
-        };
-      });
-      localStorage.setItem("allwallets", JSON.stringify(allWallets));
-
-      updateTrxActionButtons(false);
-      selectedRow = null;
-      selectedTrxId = null;
-      clearTransactionsDetails();
-      loadTable({}, 1, 10);
+    function deleteTransaction(transactionId) {
+      if (!confirm(getTranslation("js.trx.confirmDelete1") + "\n\n" + getTranslation("js.trx.confirmDelete2"))) return false;
+      try { BTCStore.remove(transactionId); }
+      catch (error) { btcFixFailure(error); return false; }
+      btcFixRefresh(); updateTrxActionButtons(false); selectedRow = null; selectedTrxId = null;
+      clearTransactionsDetails(); loadTable({}, 1, 10);
+      return true;
     }
   </script>
 
@@ -17783,142 +17661,13 @@
     });
 
     function saveChangesTransaction(trxid) {
-      const editDate = document.getElementById("trxDateEdit").value;
-      const isoDate = editDate ? new Date(editDate).toISOString() : null;
-      const walletInput = document.getElementById("trxSourceWalletEdit").value;
-      const recWalletInput = document.getElementById("trxRecWalletEdit").value;
-      let allwallets = JSON.parse(localStorage.getItem("allwallets") || "[]");
-      let alltransactions = JSON.parse(localStorage.getItem("alltransactions") || "[]");
-      const sender = findWalletAndAccount(walletInput, allwallets);
-      const receiver = findWalletAndAccount(recWalletInput, allwallets);
-      let walletObj = sender ? sender.wallet : null;
-      let account = sender ? sender.account : null;
-      let recWalletObj = receiver ? receiver.wallet : null;
-      let recAccount = receiver ? receiver.account : null;
-      const type = document.getElementById("trxTypeSelectEdit").value;
-      const btnSave = document.getElementById("saveEdit");
-      let chk1 = document.getElementById("chkConfirmChange");
-
-      switch (type) {
-        case "1":
-        case "2":
-          document.getElementById("trxRecWalletEdit").value = "";
-          document.getElementById("trxRecBTCEdit").value = "";
-          break;
-        case "3":
-          document.getElementById("trxTraderEdit").value = "";
-          document.getElementById("trxFiatFeeEdit").value = "";
-          document.getElementById("trxRecWalletEdit").value = "";
-          document.getElementById("trxRecBTCEdit").value = "";
-          document.getElementById("trxBtcRateEdit").value = "";
-          break;
-        case "4":
-          document.getElementById("trxTraderEdit").value = "";
-          document.getElementById("trxRecWalletEdit").value = "";
-          document.getElementById("trxRecBTCEdit").value = "";
-          document.getElementById("trxBtcRateEdit").value = "";
-          document.getElementById("trxBtcFeeEdit").value = "";
-          break;
-        case "5":
-          document.getElementById("trxTraderEdit").value = "";
-          document.getElementById("trxFiatFeeEdit").value = "";
-          document.getElementById("trxRecWalletEdit").value = "";
-          document.getElementById("trxRecBTCEdit").value = "";
-          document.getElementById("trxBtcRateEdit").value = "";
-          break;
-        case "6":
-          document.getElementById("trxTraderEdit").value = "";
-          document.getElementById("trxBtcRateEdit").value = "";
-          break;
-      }
-
-      const trx = {
-        id: trxid,
-        date: isoDate,
-        type: type,
-        walletId: walletObj ? walletObj.id : null,
-        accountId: account ? account.accountId : null,
-        targetWalletId: recWalletObj ? recWalletObj.id : null,
-        targetAccountId: recAccount ? recAccount.accountId : null,
-        merchantId: document.getElementById("trxTraderEdit")?.value || null,
-        fiatAmount: parseFloat(document.getElementById("trxFiatAmountEdit")?.value || 0),
-        fiatFee: parseFloat(document.getElementById("trxFiatFeeEdit")?.value || 0),
-        btcAmount: parseFloat(document.getElementById("trxBTCEdit")?.value || 0),
-        btcReceiveAmount: parseFloat(document.getElementById("trxRecBTCEdit")?.value || 0),
-        btcFee: parseFloat(document.getElementById("trxBtcFeeEdit")?.value || 0),
-        fiatFeeReported: parseFloat(document.getElementById("trxFiatFeeEdit")?.value || 0),
-        priceReported: parseFloat(document.getElementById("trxBtcRateEdit")?.value || 0),
-        priceCalculated: 0,
-        transactiontext: document.getElementById("trxKeyEdit")?.value || "",
-        comment: document.getElementById("trxCommentEdit")?.value || "",
-        lostAmountBTC: 0,
-        transactionCurrency: document.getElementById("currencySelectEdit")?.value.toLowerCase() || "eur"
-      };
-
-      const oldTrx = alltransactions.find(t => t.id === trxid);
-
-      if (oldTrx) {
-        switch (oldTrx.type) {
-          case "1":
-          case "3":
-            rollbackBalance(allwallets, oldTrx.walletId, oldTrx.accountId, -oldTrx.btcAmount);
-            break;
-          case "2":
-          case "4":
-            rollbackBalance(allwallets, oldTrx.walletId, oldTrx.accountId, +oldTrx.btcAmount);
-            break;
-          case "5":
-            rollbackBalance(allwallets, oldTrx.walletId, oldTrx.accountId, +oldTrx.lostAmountBTC);
-            break;
-          case "6":
-            rollbackBalance(allwallets, oldTrx.walletId, oldTrx.accountId, +oldTrx.btcAmount);
-            rollbackBalance(allwallets, oldTrx.targetWalletId, oldTrx.targetAccountId, -oldTrx.btcReceiveAmount);
-            break;
-        }
-      }
-
-      switch (trx.type) {
-        case "1":
-        case "3":
-          applyBalance(allwallets, trx.walletId, trx.accountId, +trx.btcAmount);
-          break;
-        case "2":
-        case "4":
-          applyBalance(allwallets, trx.walletId, trx.accountId, -trx.btcAmount);
-          break;
-        case "5":
-          applyBalance(allwallets, trx.walletId, trx.accountId, -trx.lostAmountBTC);
-          break;
-        case "6":
-          applyBalance(allwallets, trx.walletId, trx.accountId, -trx.btcAmount);
-          applyBalance(allwallets, trx.targetWalletId, trx.targetAccountId, +trx.btcReceiveAmount);
-          break;
-      }
-
-      const trxIndex = alltransactions.findIndex(t => t.id === trx.id);
-      if (trxIndex !== -1) {
-        alltransactions[trxIndex] = trx;
-      }
-      localStorage.setItem("alltransactions", JSON.stringify(alltransactions));
-
-      allwallets.forEach(wallet => {
-        wallet.accounts.forEach(acc => {
-          acc.transactions = acc.transactions.filter(t => t.id !== trx.id);
-        });
-      });
-      const wallet = allwallets.find(w => w.id === trx.walletId);
-      if (wallet) {
-        let acc = wallet.accounts.find(a => a.accountId === trx.accountId);
-        if (acc) acc.transactions.push(trx);
-      }
-      localStorage.setItem("allwallets", JSON.stringify(allwallets));
-
-      btnSave.disabled = true;
-      chk1.checked = false;
-      alert("Datensatz erfolgreich geändert.");
-      loadTable({}, 1, 10);
-      editingStarted = false;
-      disablePagination(false);
+      try { BTCStore.update(trxid, btcFixTransaction(true, trxid)); }
+      catch (error) { btcFixFailure(error); return false; }
+      btcFixRefresh();
+      document.getElementById("saveEdit").disabled = true;
+      document.getElementById("chkConfirmChange").checked = false;
+      alert(getTranslation("btcFix.changed")); loadTable({}, 1, 10); editingStarted = false; disablePagination(false);
+      return true;
     }
 
     function rollbackBalance(allwallets, walletId, accountId, amount) {
@@ -21505,8 +21254,9 @@
 
   <style>
     /* btc-bugfix-20261230-04: Unabhaengig vom nativen datalist-Popup. */
-    .btc-suggestion-toggle { flex:0 0 28px; width:28px; min-height:30px; padding:0; border:1px solid var(--border-light,#ababab); background:var(--card-light,#fff); color:inherit; cursor:pointer; }
-    body.dark .btc-suggestion-toggle { background:var(--card-dark,#1e1e1e); border-color:var(--border-dark,#585858); }
+    .btc-suggestion-anchor { position:relative; align-self:stretch; flex:0 0 26px; width:26px; min-height:0; }
+    .ui.right.labeled.input.custom-labeled .btc-suggestion-toggle { position:absolute; box-sizing:border-box; top:var(--btc-toggle-top,0px); left:0; width:26px; height:var(--btc-toggle-height,100%); min-height:0 !important; max-height:none; margin:0; padding:0 !important; line-height:1; border:1px solid var(--border-light,#ababab); border-radius:0; background:var(--card-light,#fff); color:var(--fg-light,#222) !important; cursor:pointer; }
+    body.dark .ui.right.labeled.input.custom-labeled .btc-suggestion-toggle { background:var(--card-dark,#1e1e1e); border-color:var(--border-dark,#585858); color:var(--fg-dark,#eee) !important; }
     #btcSuggestionMenu { position:fixed; z-index:100000; max-height:min(240px,45vh); overflow:auto; box-sizing:border-box; border:1px solid var(--border-light,#ababab); border-radius:4px; background:var(--card-light,#fff); color:var(--fg-light,#222); box-shadow:0 4px 14px #0004; }
     body.dark #btcSuggestionMenu { border-color:var(--border-dark,#585858); background:var(--card-dark,#1e1e1e); color:var(--fg-dark,#eee); }
     #btcSuggestionMenu[hidden] { display:none !important; }
@@ -21596,7 +21346,18 @@
         toggle.setAttribute("aria-controls", menu.id);
         toggle.setAttribute("aria-expanded", "false");
         toggle.setAttribute("aria-label", input.getAttribute("placeholder") || input.id);
-        input.insertAdjacentElement("afterend", toggle);
+        const anchor = document.createElement("span");
+        anchor.className = "btc-suggestion-anchor";
+        input.insertAdjacentElement("afterend", anchor);
+        anchor.appendChild(toggle);
+        function sizeToggle() {
+          const rect=input.getBoundingClientRect(), parent=anchor.getBoundingClientRect();
+          if (rect.height>0) { anchor.style.setProperty("--btc-toggle-height", rect.height+"px"); anchor.style.setProperty("--btc-toggle-top", (rect.top-parent.top)+"px"); }
+          toggle.disabled=input.disabled||input.readOnly;
+        }
+        new MutationObserver(sizeToggle).observe(input,{attributes:true,attributeFilter:["disabled","readonly","style","class"]});
+        if (typeof ResizeObserver!=="undefined") new ResizeObserver(sizeToggle).observe(input);
+        window.addEventListener("resize",sizeToggle); sizeToggle();
         controls.set(input, toggle);
         toggle.addEventListener("click", () => active === input && !menu.hidden ? close() : open(input));
         input.addEventListener("click", () => open(input));
@@ -21628,5 +21389,28 @@
     })();
   </script>
 
+
+  <script>
+  // btc-bugfix-20261230-09: Eindeutige Empfaenger-/Such-/Waehungsbedienelemente.
+  document.getElementById("applySearch").addEventListener("click",()=>{
+    const value=id=>document.getElementById(id).value.trim();
+    loadTable({type:value("searchTypeSelect"),from:value("SearchTrxDateFrom"),to:value("SearchTrxDateTo"),currency:value("currencySearchSelect"),wallet:value("searchTrxWallet"),amount:value("searchTrxFiat"),rate:value("searchTrxRate"),text:value("searchTrxKey"),comment:value("searchTrxComment")},1,10);
+  });
+  document.getElementById("resetSearch").addEventListener("click",()=>{
+    document.getElementById("searchFields").querySelectorAll("input,select").forEach(input=>input.value=""); loadTable({},1,10);
+  });
+  document.getElementById("OpenReceiveWalletEditor").addEventListener("click",()=>document.getElementById("OpenWalletEditor").click());
+  document.getElementById("enterNewReceiveWallet").addEventListener("click",()=>{
+    try { saveNewWallet(document.getElementById("trxRecWallet").value.trim()); btcFixRefresh(); }
+    catch(error) { btcFixFailure(error); }
+  });
+  document.getElementById("trxRecWallet").addEventListener("input",()=>{
+    const text=document.getElementById("trxRecWallet").value.trim();
+    let exists; try { exists=Boolean(findWalletAndAccount(text,BTCStore.snapshot().wallets)); } catch(error) { btcFixFailure(error); return; }
+    document.getElementById("dvEnterReceiveWallet").style.display=text&&!exists?"block":"none";
+    document.getElementById("dvEditReceiveWallet").style.display=text&&!exists?"none":"block";
+  });
+  document.getElementById("currencySelect").addEventListener("change",()=>{document.getElementById("currencySelectMarket").value=document.getElementById("currencySelect").value;});
+  </script>
 </body>
 </html>
